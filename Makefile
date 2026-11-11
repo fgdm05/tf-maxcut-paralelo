@@ -1,15 +1,15 @@
-CC = gcc
+CC = g++
 CFLAGS = -O2 -Wall -Wextra
 
 all: gerador verificador main
 
 gerador: gerador.c
-	$(CC) $(CFLAGS) -o $@ $<
+	gcc $(CFLAGS) -o $@ $<
 
 verificador: verificador.c
-	$(CC) $(CFLAGS) -o $@ $<
+	gcc $(CFLAGS) -o $@ $<
 
-leitor: main.c
+leitor: main.cpp
 	$(CC) $(CFLAGS) -o $@ $<
 
 # Recria as instâncias geradas de entradas/ (exemplo_n5.txt é escrito à mão).
