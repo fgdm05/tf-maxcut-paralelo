@@ -3,6 +3,8 @@
 #include <time.h>
 #include <vector>
 #include <cmath>
+#include <iostream>
+#include <mpi.h>
 #define uint unsigned int
 using namespace std;
 
@@ -11,13 +13,16 @@ typedef struct aresta {
     int w;
 } Aresta;
 
-uint seed;
+typedef struct result {
+    int custo;
+    int rank;
+} Result;
 
 class Grafo {
 private:
     int n;
     int m;
-
+    
     vector<vector<Aresta>> adj;
 
 
@@ -35,7 +40,8 @@ public:
         adj[v].push_back({u, w});
     }
     
-    vector<int> sam(int S, double T0, double T1) {
+    Result sam(int rank, uint seed, int S, double T0, double T1) {
+        cout << "(rank, seed): " <<  rank << ' ' << seed << endl;
         vector<int> solucao(n);
         int i;
         for(i = 0; i < n; i++) {
@@ -88,8 +94,9 @@ public:
             }
         }
     
-        printf("Melhor peso do Max-Cut: %d\n", melhor_peso);
-        return melhor_solucao;
+        // salvar melhorSolucao, mas pegar depois de definir quem teve melhor_peso (comunicar depois)
+        Result ret = {melhor_peso, rank};
+        return ret;
     }
 };
 
@@ -126,22 +133,57 @@ Grafo lerArquivo(const char* path) {
 }
 
 int main(int argc, char* argv[]) {
+    MPI_Init(&argc, &argv);
+
+    int rank, size;
     
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &size);
+
     if(argc < 2) {
         printf("main grafo.txt");
         return 0;
     }
 
     const char* path = argv[1];
-    seed = (uint) time(NULL);
+    // seed = (uint) time(NULL);
     Grafo grafo = lerArquivo(path);
-
 
     int S = 1000;
     double T0 = 10.0, T1 = .001;
 
-    vector<int> solucao = grafo.sam(S, T0, T1);
+    uint seed = (uint) time(NULL) + rank;
+    Result solucao = grafo.sam(rank, seed, S, T0, T1);
     
+    vector<Result> solucoes(size);
+
+    MPI_Gather(
+            &solucao, sizeof(Result), MPI_BYTE,
+            solucoes.data(), sizeof(Result), MPI_BYTE,
+            0, MPI_COMM_WORLD    
+    );
+
+    if(rank == 0) {
+        printf("Rank 0 Mestre\n");
+        Result melhor_global = solucoes[0];
+        for (int i = 1; i < size; i++) {
+            printf("Rank %i -> Custo: %i\n", solucoes[i].rank, solucoes[i].custo);
+            // cout << "Rank " << solucoes[i].rank 
+            //           << " -> Custo: " << solucoes[i].custo << "\n";
+            
+            if (solucoes[i].custo > melhor_global.custo) {
+                melhor_global = solucoes[i];
+            }
+        }
+        cout << "\nMelhor global: Custo " << melhor_global.custo 
+                  << " (Rank " << melhor_global.rank << ")\n";
+    
+        
+    }
+
+    
+    MPI_Finalize();
+
     // for(int i = 0; i < solucao.size(); i++) {
     //     printf("%d ", solucao[i]);
     // }
