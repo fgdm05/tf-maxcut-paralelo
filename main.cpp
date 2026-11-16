@@ -4,7 +4,9 @@
 #include <vector>
 #include <cmath>
 #include <iostream>
+#include <ctime>
 #include <mpi.h>
+#include <omp.h>
 #define uint unsigned int
 using namespace std;
 
@@ -25,7 +27,6 @@ private:
     
     vector<vector<Aresta>> adj;
 
-
 public:
     Grafo(int n, int m) : n(n), m(m), adj(n) {}
 
@@ -40,25 +41,32 @@ public:
         adj[v].push_back({u, w});
     }
     
-    Result sam(int rank, uint seed, int S, double T0, double T1) {
-        cout << "(rank, seed): " <<  rank << ' ' << seed << endl;
+    Result sam(double inicio, const int rank, uint seed, const int S, const double T0, const double T1) {
+        cout << "(rank, seed): " << rank << ' ' << seed << endl;
         vector<int> solucao(n);
-        int i;
-        for(i = 0; i < n; i++) {
-            solucao[i] = rand_r(&seed) & 1;
-        }
-
         vector<int> deltaNo(n, 0);
         int peso = 0;
+        #pragma omp parallel num_threads(omp_get_max_threads())
+        {
+            int tid = omp_get_thread_num();
 
-        for(int u = 0; u < n; u++) {
-            for(const auto& ar: getVizinhos(u)) {
-                int vizinho = ar.v;
-                if(solucao[vizinho] != solucao[u]) {
-                    peso += ar.w;
-                    deltaNo[u] -= ar.w;
-                } else {
-                    deltaNo[u] += ar.w;
+            uint thread_seed = seed ^ (rank * 7919) ^ (tid * 104729);
+
+            #pragma omp for
+            for (int i = 0; i < n; i++) {
+                solucao[i] = rand_r(&thread_seed) & 1;
+            }
+        
+            #pragma omp for reduction(+:peso)
+            for(int u = 0; u < n; u++) {
+                for(const auto& ar: getVizinhos(u)) {
+                    int vizinho = ar.v;
+                    if(solucao[vizinho] != solucao[u]) {
+                        peso += ar.w;
+                        deltaNo[u] -= ar.w;
+                    } else {
+                        deltaNo[u] += ar.w;
+                    }
                 }
             }
         }
@@ -67,8 +75,28 @@ public:
         int melhor_peso = peso;
         vector<int> melhor_solucao = solucao;
 
-        for(int s = 0; s < S; s++) {
+        for(int s = 0; s < S; s++) {  
+            if(s % 1023 == 0) {       
+                // economizar na chamada do tempo atual (nota: regular divisor de s)     
+                if(omp_get_wtime() - inicio >= 87.0) {
+                    break;
+                }
+                // if(s > S) {
+                //     S = s;   
+                // }
+            }
+            
+            // Tenho algumas questões com essa fórmula
+            // Deveria eu fazer utilizando S como parte do expoente ou
+            // uma proporção do tempo dedicado que temos?
+            // se s > S temperatura começa a aquecer novamente.
+            // Em 37 segundos eu já consigo a performance de esticar até 87s
+            // Dá para executar mais de uma vez e tentar uma solução melhor
+
             double T = T0 * pow(T1/T0, (double)s / (S - 1));
+            // double progresso = (omp_get_wtime() - inicio) / 90.0;
+            // double T = T0 * pow(T1/T0, progresso);
+            
             for(int u = 0; u < n; u++) {
                 double r = (double) rand_r(&seed) / RAND_MAX;
                 if(deltaNo[u] >= 0 || r <= exp(deltaNo[u]/T)) {
@@ -101,7 +129,17 @@ public:
 };
 
 
-
+// Leitura sequencial do grafo
+// Podemos paralelizar dividindo a carga de trabalho do arquivo entre as threads
+// A questão é como queremos realizar
+// (1) Dividir entre as threads do computador que iniciar (openmp)
+// (2) Dividir entre todas as threads do mpi + openmp
+//        * Comunicar com mpi vale a pena aqui? Talvez não (não sei a latência que o irá mpi sofrer)
+//        * Essa opção está disponível pois temos NFS no lab a propósito
+// m_max = 500000 ≃ linhas
+// tempo denotado :=
+// (1)       t(500000 / 8)
+// (2)       t(500000 / 26) + t(mpi)
 Grafo lerArquivo(const char* path) {
     FILE* file = fopen(path, "r");
     if(file == NULL) {
@@ -133,8 +171,9 @@ Grafo lerArquivo(const char* path) {
 }
 
 int main(int argc, char* argv[]) {
+    double inicio = omp_get_wtime();
     MPI_Init(&argc, &argv);
-
+    
     int rank, size;
     
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -149,11 +188,11 @@ int main(int argc, char* argv[]) {
     // seed = (uint) time(NULL);
     Grafo grafo = lerArquivo(path);
 
-    int S = 1000;
-    double T0 = 10.0, T1 = .001;
+    const int S = 10000;
+    const double T0 = 10.0, T1 = .001;
 
     uint seed = (uint) time(NULL) + rank;
-    Result solucao = grafo.sam(rank, seed, S, T0, T1);
+    Result solucao = grafo.sam(inicio, rank, seed, S, T0, T1);
     
     vector<Result> solucoes(size);
 
@@ -166,7 +205,7 @@ int main(int argc, char* argv[]) {
     if(rank == 0) {
         printf("Rank 0 Mestre\n");
         Result melhor_global = solucoes[0];
-        for (int i = 1; i < size; i++) {
+        for (int i = 0; i < size; i++) {
             printf("Rank %i -> Custo: %i\n", solucoes[i].rank, solucoes[i].custo);
             // cout << "Rank " << solucoes[i].rank 
             //           << " -> Custo: " << solucoes[i].custo << "\n";

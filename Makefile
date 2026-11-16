@@ -10,10 +10,10 @@ verificador: verificador.c
 	gcc $(CFLAGS) -o $@ $<
 
 main: main.cpp
-	mpic++ $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -fopenmp -o $@ $<
 
 run:
-	mpirun --hostfile hosts.txt -np 26 ./main grafo.txt
+	mpirun --map-by ppr:1:node -hostfile hosts.txt ./main grafo.txt
 
 # Recria as instâncias geradas de entradas/ (exemplo_n5.txt é escrito à mão).
 entradas: gerador
