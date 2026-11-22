@@ -1,5 +1,5 @@
 CC = mpic++
-CFLAGS = -O2 -Wall -Wextra
+CFLAGS = -O3 -Wall -Wextra -march=native
 
 all: gerador verificador main
 
