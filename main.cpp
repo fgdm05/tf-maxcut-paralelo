@@ -3,6 +3,7 @@
 #include <time.h>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <ctime>
 #include <mpi.h>
@@ -21,7 +22,7 @@ typedef struct result {
     int rank;
 } Result;
 
-const double MAX_TIME = 87.0;
+const double MAX_TIME = 88.5;
 
 class Grafo {
 private:
@@ -32,7 +33,7 @@ private:
     vector<int> melhor_sol;
 
 public:
-    Grafo(int n, int m) : n(n), m(m), adj(n) {}
+    Grafo(int n, int m) : n(n), m(m), peso_medio(0.0), adj(n) {}
 
     double getPesoMedio() {
         return peso_medio;
@@ -51,84 +52,86 @@ public:
         adj[v].push_back({u, w});
     }
 
-    vector<int> getMelhorSol() {
+    // por referência constante: evita copiar n inteiros a cada chamada
+    const vector<int>& getMelhorSol() const {
         return melhor_sol;
     }
-    
-    Result sam(double inicio, const int rank, uint seed, const int S, const double T0, const double T1) {
+
+    // Cada thread roda uma cadeia de anelamento. A temperatura cai de T0 a T1
+    // conforme o progresso do TEMPO (de t0 até inicio + MAX_TIME): a cadeia
+    // sempre termina fria, usa todo o orçamento e nunca reaquece.
+    Result sam(double inicio, const int rank, uint seed, const double T0, const double T1) {
         int global_peso = INT_MIN;
         vector<int> global_solucao(n);
+
+        const double t0 = omp_get_wtime();
+        const double prazo = inicio + MAX_TIME;
+        const double duracao = max(prazo - t0, 1e-3);
+
         #pragma omp parallel
         {
             int tid = omp_get_thread_num();
             uint thread_seed = seed + (rank + 1) * 2654435761u + (tid + 1) * 2246822519u;
-            // #pragma omp critical 
+            // #pragma omp critical
             // {
             //     cout << "(rank, seed): " << rank << ' ' << thread_seed << endl;
             // }
             vector<int> solucao(n);
             vector<int> deltaNo(n, 0);
-            int local_peso = INT_MIN;
+            int peso = 0;
+
+            for (int i = 0; i < n; i++) {
+                solucao[i] = rand_r(&thread_seed) & 1;
+            }
+
+            for(int u = 0; u < n; u++) {
+                for(const auto& ar: getVizinhos(u)) {
+                    int vizinho = ar.v;
+                    if(solucao[vizinho] != solucao[u]) {
+                        peso += ar.w;
+                        deltaNo[u] -= ar.w;
+                    } else {
+                        deltaNo[u] += ar.w;
+                    }
+                }
+            }
+            peso /= 2;
+
+            int local_peso = peso;
             vector<int> local_solucao = solucao;
 
-            while(omp_get_wtime() - inicio < MAX_TIME) {
-                fill(deltaNo.begin(), deltaNo.end(), 0);
-                int peso = 0;
+            for(long long s = 0; ; s++) {
 
-                for (int i = 0; i < n; i++) {
-                    solucao[i] = rand_r(&thread_seed) & 1;
-                }
-                            
+                double progresso = (omp_get_wtime() - t0) / duracao;
+
+                if (progresso >= 1.0) break;
+
+                double T = T0 * pow(T1/T0, progresso);
+
                 for(int u = 0; u < n; u++) {
-                    for(const auto& ar: getVizinhos(u)) {
-                        int vizinho = ar.v;
-                        if(solucao[vizinho] != solucao[u]) {
-                            peso += ar.w;
-                            deltaNo[u] -= ar.w;
-                        } else {
-                            deltaNo[u] += ar.w;
+                    double r = (double) rand_r(&thread_seed) / RAND_MAX;
+                    if(deltaNo[u] >= 0 || r <= exp(deltaNo[u]/T)) {
+                        peso += deltaNo[u];
+                        solucao[u] ^= 1;
+                        deltaNo[u] = -deltaNo[u];
+
+                        for(const auto& ar : getVizinhos(u)) {
+                            int v = ar.v;
+                            int w = ar.w;
+
+                            if(solucao[v] != solucao[u]) {
+                                deltaNo[v] -= 2*w;
+                            } else {
+                                deltaNo[v] += 2*w;
+                            }
                         }
                     }
                 }
-            
-                peso /= 2;
-                if(peso > local_peso) {
+
+                if (peso > local_peso) {
                     local_peso = peso;
                     local_solucao = solucao;
                 }
-
-                for(int s = 0; s < S; s++) {
-                    
-                    if((s & 63) == 0 && (omp_get_wtime() - inicio >= MAX_TIME)) {
-                       break;
-                    }
-                    
-                    double T = T0 * pow(T1/T0, (double)s / (S - 1));
-
-                    for(int u = 0; u < n; u++) {
-                        double r = (double) rand_r(&thread_seed) / RAND_MAX;
-                        if(deltaNo[u] >= 0 || r <= exp(deltaNo[u]/T)) {
-                            peso += deltaNo[u];
-                            solucao[u] ^= 1;
-                            deltaNo[u] = -deltaNo[u];
-
-                            for(const auto& ar : getVizinhos(u)) {
-                                int v = ar.v;
-                                int w = ar.w;
-
-                                if(solucao[v] != solucao[u]) {
-                                    deltaNo[v] -= 2*w;
-                                } else {
-                                    deltaNo[v] += 2*w;
-                                }
-                            }
-                            if(peso > local_peso) {
-                                local_peso = peso;
-                                local_solucao = solucao;
-                            }
-                        } 
-                    }
-                } 
             }
             #pragma omp critical
             {
@@ -150,27 +153,44 @@ Grafo lerArquivo(const char* path, const int rank) {
     if(rank == 0) {
         FILE* file = fopen(path, "r");
         if(file == NULL) {
-            fprintf(stderr, "Erro ao abrir o arquivo %s", path);
+            fprintf(stderr, "Erro ao abrir o arquivo %s\n", path);
             MPI_Abort(MPI_COMM_WORLD, 1);
         }
 
         char linha[64];
-        [[maybe_unused]] char* ret = fgets(linha, sizeof(linha), file);
-        
-        sscanf(linha, "%i %i\n", &n, &m);
+        if(fgets(linha, sizeof(linha), file) == NULL ||
+           sscanf(linha, "%i %i", &n, &m) != 2 || n < 1 || m < 0) {
+            fprintf(stderr, "Cabecalho do grafo invalido\n");
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
         printf("%i %i\n", n, m);
 
         u.resize(m);
         v.resize(m);
         w.resize(m);
 
-        for(int i = 0; fgets(linha, sizeof(linha), file); i++) {
-            char* p = linha;
-            u[i] = (int) strtol(p, &p, 10) - 1;
-            v[i] = (int) strtol(p, &p, 10) - 1;
-            w[i] = (int) strtol(p, &p, 10);
+
+        int lidas = 0;
+        while (lidas < m && fgets(linha, sizeof(linha), file)) {
+            char *p = linha, *fim;
+            long a = strtol(p, &fim, 10); if(fim == p) continue; p = fim;
+            long b = strtol(p, &fim, 10); if(fim == p) continue; p = fim;
+            long c = strtol(p, &fim, 10); if(fim == p) continue;
+            if(a < 1 || a > n || b < 1 || b > n || a == b) continue;
+            u[lidas] = (int) a - 1;
+            v[lidas] = (int) b - 1;
+            w[lidas] = (int) c;
+            lidas++;
         }
         fclose(file);
+
+        if (lidas < m) {
+            fprintf(stderr, "Aviso: %i arestas validas de %i declaradas\n", lidas, m);
+            m = lidas;
+            u.resize(m);
+            v.resize(m);
+            w.resize(m);
+        }
     }
 
     int dimensoes[2] = {n, m};
@@ -183,11 +203,11 @@ Grafo lerArquivo(const char* path, const int rank) {
         v.resize(m);
         w.resize(m);
     }
-   
+
     MPI_Bcast(u.data(), m, MPI_INT, 0, MPI_COMM_WORLD);
     MPI_Bcast(v.data(), m, MPI_INT, 0, MPI_COMM_WORLD);
     MPI_Bcast(w.data(), m, MPI_INT, 0, MPI_COMM_WORLD);
-    
+
     Grafo grafo(n, m);
     double peso_medio = 0.0;
     int i;
@@ -195,7 +215,7 @@ Grafo lerArquivo(const char* path, const int rank) {
         grafo.adicionarAresta(u[i], v[i], w[i]);
         peso_medio += abs(w[i]);
     }
-    peso_medio /= m;
+    if(m > 0) peso_medio /= m;
     grafo.setPesoMedio(peso_medio);
 
     return grafo;
@@ -204,32 +224,34 @@ Grafo lerArquivo(const char* path, const int rank) {
 int main(int argc, char* argv[]) {
     double inicio = omp_get_wtime();
     MPI_Init(&argc, &argv);
-    
+
     int rank, size;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
     if(argc < 2) {
-        printf("main grafo.txt");
+        if (rank == 0) printf("uso: main grafo.txt [saida.txt] [T0] [T1]\n");
         MPI_Finalize();
         return 0;
     }
 
     const char* path = argv[1];
+    const char* saida = argc > 2 ? argv[2] : "saida.txt";
+     
     Grafo grafo = lerArquivo(path, rank);
 
-    const int S = 25000;
-    const double T0 = max(1.0, grafo.getPesoMedio()*1.2); 
-    const double T1 = .001;
+    // Melhores encontrados: T0 = 2 e T1 = 0.03 -> Corte Médio: 23771 | Corte Máximo: 23780
+    const double T0 = argc > 3 ? atof(argv[3]) : max(1.0, grafo.getPesoMedio()*1.2);
+    const double T1 = argc > 4 ? atof(argv[4]) : .1;
 
     uint seed = (uint) time(NULL);
-    Result solucao = grafo.sam(inicio, rank, seed, S, T0, T1);
+    Result solucao = grafo.sam(inicio, rank, seed, T0, T1);
     vector<Result> solucoes(size);
 
     MPI_Gather(
         &solucao, sizeof(Result), MPI_BYTE,
         solucoes.data(), sizeof(Result), MPI_BYTE,
-        0, MPI_COMM_WORLD    
+        0, MPI_COMM_WORLD
     );
     int rank_vencedor = 0;
     if(rank == 0) {
@@ -244,8 +266,8 @@ int main(int argc, char* argv[]) {
         }
         printf("\nMelhor global: Custo %i (Rank %i)\n",
             melhor_global.custo, melhor_global.rank);
-        
-        rank_vencedor = melhor_global.rank;  
+
+        rank_vencedor = melhor_global.rank;
     }
 
     MPI_Bcast(&rank_vencedor, 1, MPI_INT, 0, MPI_COMM_WORLD);
@@ -257,7 +279,7 @@ int main(int argc, char* argv[]) {
     if(rank_vencedor == 0) {
         if(rank == 0) {
             solucao_final = grafo.getMelhorSol();
-        } 
+        }
     } else {
         if(rank == rank_vencedor) {
             MPI_Send(grafo.getMelhorSol().data(), grafo.getN(), MPI_INT, 0, 0, MPI_COMM_WORLD);
@@ -266,16 +288,18 @@ int main(int argc, char* argv[]) {
         }
     }
     if (rank == 0) {
-        FILE* file = fopen("saida.txt", "w");
-        
-        for (int val : solucao_final) {
-            fprintf(file, "%i", val);
+        FILE* file = fopen(saida, "w");
+        if(file == NULL) {
+            fprintf(stderr, "Erro ao criar o arquivo %s\n", saida);
+        } else {
+            for (int val : solucao_final) {
+                fprintf(file, "%i", val);
+            }
+            fprintf(file, "\n");
+            fclose(file);
+            printf("Solucao gerada em %s\n", saida);
         }
-        fprintf(file, "\n");
-        printf("Solucao gerada em saida.txt");
-        
-        fclose(file);
     }
-    MPI_Finalize();    
+    MPI_Finalize();
     return 0;
 }
