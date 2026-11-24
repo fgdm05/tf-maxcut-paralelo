@@ -77,6 +77,10 @@ public:
             int tid = omp_get_thread_num();
             uint thread_seed = seed + (rank + 1) * 2654435761u + (tid + 1) * 2246822519u;
 
+            #pragma omp critical 
+            {
+                printf("(rank, tid, seed) : (%d, %d, %u)\n", rank, tid, thread_seed);
+            }
             vector<int> solucao(n);
             vector<int> deltaNo(n, 0);
             int peso = 0;
@@ -151,6 +155,7 @@ public:
 
             #pragma omp critical
             {
+                printf("Rank %d | Thread %d -> Custo: %d\n", rank, tid, local_peso);
                 if (local_peso > global_peso) {
                     global_peso = local_peso;
                     global_solucao = local_solucao;
@@ -251,7 +256,7 @@ int main(int argc, char* argv[]) {
     MPI_Comm_size(MPI_COMM_WORLD, &size);
 
     if (argc < 2) {
-        if (rank == 0) printf("uso: main grafo.txt [saida.txt] [T0] [T1]\n");
+        if (rank == 0) printf("uso: main grafo.txt [saida.txt] [T0] [T1] [seed]\n");
         MPI_Finalize();
         return 0;
     }
@@ -263,8 +268,12 @@ int main(int argc, char* argv[]) {
 
     const double T0 = argc > 3 ? atof(argv[3]) : max(1.0, grafo.getPesoMedio() * 1.2);
     const double T1 = argc > 4 ? atof(argv[4]) : 0.03;
-
-    uint seed = (uint) time(NULL);
+    uint seed = 0;
+    if(rank == 0) {
+        seed = (argc > 5) ? (uint) strtoul(argv[5], NULL, 10) : (uint) time(NULL);
+    }
+    MPI_Bcast(&seed, 1, MPI_UNSIGNED, 0, MPI_COMM_WORLD);
+    
     Result solucao = grafo.sam(inicio, rank, seed, T0, T1);
     vector<Result> solucoes(size);
 
